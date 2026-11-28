@@ -9,8 +9,7 @@
     "complexity": 1
   },
   "dashboard/home-router.py": {
-    "complexity": 4,
-    "max-lines-per-function": 1
+    "complexity": 3
   },
   "debloat-tv.py": {
     "complexity": 6

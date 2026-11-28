@@ -5,6 +5,9 @@ Dashboard versions are described in `dashboard/README.md`.
 
 ## [Unreleased]
 
+### Changed
+- The Home router's event loop is split into smaller steps and covered by offline tests (`tests/test_home_router.py`); it routes exactly as before. Re-enable it on the TV to deploy.
+
 ## [1.0.15] - 2026-11-26
 
 ### Added

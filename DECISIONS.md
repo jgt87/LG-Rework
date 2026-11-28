@@ -77,3 +77,11 @@ Format and checks: CommonShared docs/09 §8, `templates/scripts/decisions.mjs`.
 - Intent: the focused source tile reads as lifted from across the room, whichever way it got focus (D-pad, Magic Remote pointer or a press)
 - Decision: the DESIGN.md focus scale (Xbox 1.02, alternate ports 1.035) on `:focus`; a press only adds focus, it has no press style of its own
 - Revisit when: a press needs its own feedback, or the operator drops the focus scale
+
+## D-010 Home router loop split before its TV re-check — active
+- Date: 2026-11-28
+- By: operator
+- Rule: code:keep-functions-80-lines-and-cyclomatic — follows
+- Intent: the router's event loop reads as small steps and is covered offline, instead of waiting under D-006 for a TV change
+- Decision: `run` in `dashboard/home-router.py` is split into helpers with unchanged behaviour, pinned by `tests/test_home_router.py` before and after; the operator re-checks it on the TV with `dashboard-home.ps1`. D-006 still holds for every other TV-side script
+- Revisit when: the TV re-check shows any difference from the previous router

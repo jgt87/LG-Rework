@@ -29,7 +29,7 @@ npm run check:design                # rendered design checks + axe scan on a tes
 node preview.mjs                    # http://127.0.0.1:8787/?preview=1 (simulated launches, never touches the TV)
 ```
 
-From the repo root, profile/guard/onboarding, launcher and Python size-ratchet tests: `python -m unittest discover tests`; the injection-sink check (a CommonShared copy, pytest style): `python -I -m pytest -q -p no:cacheprovider tests/test_injection.py`. Onboarding for other TVs: `.\init.ps1 -Action connect|check|bundle` (see `profiles/README.md`).
+From the repo root, profile/guard/onboarding, launcher, home-router loop and Python size-ratchet tests: `python -m unittest discover tests`; the injection-sink check (a CommonShared copy, pytest style): `python -I -m pytest -q -p no:cacheprovider tests/test_injection.py`. Onboarding for other TVs: `.\init.ps1 -Action connect|check|bundle` (see `profiles/README.md`).
 
 Install or verify on the TV from the repo root: `.\dashboard.ps1 -Action install|verify|launch`.
 

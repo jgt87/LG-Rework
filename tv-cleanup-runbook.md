@@ -19,7 +19,7 @@ Updated: 2026-11-01
 | Dashboard | Version 1.0.3 installed and launch accepted. Version 1.0.15 is built in `dashboard/dist/`, not yet installed: see "Check the 2026-11-26 audit changes". |
 | Launcher reports (2026-11-26) | Launchers now save reports as UTF-8 and start the TV-side Python with `python3 -I`. Not yet run on the TV: see "Check the 2026-11-26 audit changes". |
 | Physical Home button | Input Hook saved ID `773` → Launch App → `com.local.hdmihome`. |
-| HDMI-preserving Home router | Deployed: `enable` succeeded, Home Auto Launch off, worker running with both subscriptions and no startup/wake dashboard launch. Physical Xbox CEC startup/wake test still pending. |
+| HDMI-preserving Home router | Deployed: `enable` succeeded, Home Auto Launch off, worker running with both subscriptions and no startup/wake dashboard launch. Physical Xbox CEC startup/wake test still pending. Loop split (2026-11-28, D-010) not yet deployed: see "Check the 2026-11-28 Home router split". |
 | Tile hiding / preload / promotion cleanup | Startup helper updated successfully; `sportsAlarm` restored to off. |
 | LG Home layout | Trial applied successfully; rows removed and banner hidden. Visual check still required. |
 | Additional service cleanup | Latest trial succeeded: selected units stopped/masked, executable overrides verified, no target processes running. SDX hash unchanged and process running; previously active core services remain active. Nudge remains excluded. **Resume at step 3: physical validation before persistence.** |
@@ -67,6 +67,42 @@ Run this once, whenever convenient. Steps 1–3 only read from the TV; step 4 in
    Expected: the install reports both hashes matching `dashboard/dist/build-manifest.json` (IPK `d58190e0…`, `app.js` `0f28eca0…`). Press Home: the dashboard looks and moves exactly as before; the preview banner, status notice and sleep cover still sit above the tiles. If anything is off, tell the agent: the 1.0.14 IPK is still in `dashboard/dist/`, but `build-manifest.json` now names 1.0.15, so going back means rebuilding 1.0.14 from the last commit before running `install`.
 
 Afterwards, give the agent the new `.txt` reports to read back.
+
+## Check the 2026-11-28 Home router split
+
+The router's event loop was split into smaller steps (D-010). It is meant to route exactly as before: the offline tests (`tests/test_home_router.py`) pass on both the old and the new code, but neither has run on the TV yet. Update the "HDMI-preserving Home router" row in the table above when done.
+
+1. **Deploy the new router** (re-runs its self-test, stops the old worker, copies the script and starts it again; the original Home Auto Launch backup is kept):
+
+   ```powershell
+   C:\Files\Apps\LG\dashboard-home.ps1 -Action enable
+   ```
+
+   Expected: `Router regression checks passed`, then `Enabled HDMI-preserving Home routing`. If it prints `STOP`, keep `dashboard-home-enable.txt` and stop here.
+
+2. **Read the router status**:
+
+   ```powershell
+   C:\Files\Apps\LG\dashboard-home.ps1 -Action status
+   ```
+
+   Expected: `Enabled: True`, a process number, `Startup hook: True`, `Home Auto Launch: off`. In the status JSON, both `subscriptions` are `true` and `lastError` is empty; the heartbeat age is under about 10 seconds. The recent router log ends with `Home router started; HDMI startup/wake stays on the source.` and no repeated error lines.
+
+3. **Check on the physical TV**:
+   - Wake the TV from the Xbox (HDMI-CEC): it must stay on HDMI2, with no dashboard launch.
+   - Put the TV in standby and wake it with the remote: no HDMI source is switched away.
+   - The dashboard's LG Home button opens stock LG Home and LG Home stays open (the temporary bypass).
+   - If stock LG Home appears any other way, it should switch to HDMI Home within about a second.
+
+4. **Read the status again** after step 3:
+
+   ```powershell
+   C:\Files\Apps\LG\dashboard-home.ps1 -Action status
+   ```
+
+   Expected: `lastError` still empty. `redirects` went up only for the LG Home appearances in step 3 that were not opened through the dashboard button.
+
+Give the agent `dashboard-home-enable.txt` and `dashboard-home-status.txt`. If anything behaves differently from the previous router, tell the agent: it restores the previous `dashboard/home-router.py` from the last commit, and step 1 deploys that again.
 
 ## 1. Check the LG Home layout trial
 

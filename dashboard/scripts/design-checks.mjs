@@ -23,7 +23,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { extname, join, normalize, resolve } from 'node:path';
+import { extname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { answer } from './api-stubs.mjs';
 
@@ -61,10 +61,21 @@ export const staticHandler = (root, cfg) => async (req, res) => {
     return;
   }
   const file = normalize(join(root, path === '/' ? 'index.html' : path));
-  if (!file.startsWith(root)) { res.writeHead(403); res.end(); return; }
+  // Inside means relative to root without a leading "..": a plain prefix check let a sibling whose
+  // name starts with root's (dist-old beside dist) through (a test audit, 26 Nov 2026).
+  const rel = relative(root, file);
+  if (/^\.\.(?:[\\/]|$)/.test(rel) || isAbsolute(rel)) { res.writeHead(403); res.end(); return; }
   const send = async (f) => { const b = await readFile(f); res.writeHead(200, { 'Content-Type': types[extname(f)] || 'application/octet-stream' }); res.end(b); };
   // A missing file falls back to index.html (the app's own routes); without one it is a 404, not a crash.
   try { await send(file); } catch { try { await send(join(root, 'index.html')); } catch { res.writeHead(404); res.end(); } }
+};
+
+/** Every view's page once, as the audit opens them, or the base page when no view is listed. Only
+ *  the base page was row-checked, so a second page's mixed row passed here and failed the audit (a
+ *  desktop wrapper's launcher, 26 Nov 2026). */
+export const viewPages = (cfg) => {
+  const pages = [...new Set((cfg.views ?? []).map((v) => new URL(v.path ?? '/', cfg.base).href))];
+  return pages.length ? pages : [cfg.base + '/'];
 };
 
 const run = (args) => new Promise((done) => {
@@ -85,7 +96,7 @@ function main() {
     // "rowsIgnore" in the config: controls the row check leaves out, such as the parts of a composite
     // field (an input with its own small button) that are one control to the eye.
     const ignore = cfg.rowsIgnore ? ['--ignore', cfg.rowsIgnore] : [];
-    const rows = await run([join(here, 'check-control-rows.mjs'), cfg.base + '/', '--widths', o.widths, '--port', String(o.rowsPort), '--config', configPath, ...ignore]);
+    const rows = await run([join(here, 'check-control-rows.mjs'), ...viewPages(cfg), '--widths', o.widths, '--port', String(o.rowsPort), '--config', configPath, ...ignore]);
     const interaction = o.interaction ? await run([join(here, 'check-interaction.mjs'), '--config', configPath, '--port', String(o.interactionPort)]) : 0;
     const axe = o.axe ? ['--axe', o.axe] : [];
     const a11y = o.a11y ? await run([join(here, 'check-a11y.mjs'), '--config', configPath, '--port', String(o.a11yPort), ...axe]) : 0;

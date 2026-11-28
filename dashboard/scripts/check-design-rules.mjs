@@ -166,7 +166,8 @@ const darkScan = (ignore) => `(() => { ${visible}
   return JSON.stringify(out); })()`;
 
 // The type scale and the gap beside text (docs/19 §5, §6; docs/01 §3), for a person to judge:
-//   type-scale  body text off 13-14px (16 with "brand": true), table heads and field labels off
+//   type-scale  body text off 13-14px (16 with "brand": true), meta text (footer, caption, field note,
+//               muted text) off 12px to the body maximum, table heads and field labels off
 //               11-12px, tooltips off 12px, dialog titles off 18-20px; a wrapped heading without
 //               text-wrap: balance, a wrapped paragraph without pretty
 //   text-gap    text beside a box (a check box, an icon, a field, a badge) in a compact row that is
@@ -182,7 +183,12 @@ const typeScan = (brand, ignore) => `(() => { ${visible}
   const size = (e) => px(getComputedStyle(e).fontSize);
   const off = (e, lo, hi, what) => { const f = size(e); if (f < lo - 0.25 || f > hi + 0.25) say('type-scale', e, f + 'px ' + what + ' (' + (lo === hi ? lo : lo + '-' + hi) + 'px): ' + snip(e)); };
   const body = ${brand ? '[13, 16]' : '[13, 14]'};
-  for (const e of document.querySelectorAll('p, li, td, dd')) if (seen(e) && own(e) && !e.closest('svg, code, pre, [role=tooltip], th, dialog h1, dialog h2, [role=menu]')) off(e, body[0], body[1], 'body text');
+  // Meta text (a footer line, a caption, a field note, a muted empty state) is 12px by docs/19 §5: it
+  // was read as body text and listed in two or more projects (a test audit, 27 Nov 2026). Meta is text
+  // in a footer, small, figcaption or caption, text that describes a field, or text in a colour of its
+  // own (muted against its parent).
+  const meta = (e) => !!e.closest('footer, small, figcaption, caption') || (e.id && document.querySelector('[aria-describedby~="' + CSS.escape(e.id) + '"]')) || (e.parentElement && getComputedStyle(e).color !== getComputedStyle(e.parentElement).color);
+  for (const e of document.querySelectorAll('p, li, td, dd')) if (seen(e) && own(e) && !e.closest('svg, code, pre, [role=tooltip], th, dialog h1, dialog h2, [role=menu]')) { if (meta(e)) off(e, 12, body[1], 'meta text'); else off(e, body[0], body[1], 'body text'); }
   for (const e of document.querySelectorAll('th')) if (seen(e) && e.textContent.trim()) off(e, 11, 12, 'table head');
   for (const e of document.querySelectorAll('label')) if (seen(e) && own(e) && !e.querySelector('input[type=checkbox], input[type=radio]') && !document.getElementById(e.htmlFor)?.matches('input[type=checkbox], input[type=radio]')) off(e, 11, 12, 'field label');
   for (const e of document.querySelectorAll('[role=tooltip]')) if (seen(e) && e.textContent.trim()) off(e, 12, 12, 'tooltip');
@@ -232,7 +238,10 @@ const proximityScan = (ignore) => `(() => { ${visible}
     for (let i = 1; i < kids.length && n < 6; i++) {
       const a = group(kids[i - 1]), b = group(kids[i]);
       if (!a || !b) continue;
-      const outer = kids[i].getBoundingClientRect().top - kids[i - 1].getBoundingClientRect().bottom;
+      // The space a reader sees between two groups includes their own padding: padded groups whose
+      // boxes touch were listed as "0px apart" over a 25px visible gap (27 Nov 2026).
+      const pad = (e, side) => parseFloat(getComputedStyle(e)['padding' + side]) || 0;
+      const outer = kids[i].getBoundingClientRect().top - kids[i - 1].getBoundingClientRect().bottom + pad(kids[i - 1], 'Bottom') + pad(kids[i], 'Top');
       const most = Math.max(...inner(a), ...inner(b));
       if (most > 0 && outer <= most) { n++; out.push('[proximity] ' + tag(p) + ': groups ' + Math.round(outer) + 'px apart, their own items up to ' + Math.round(most) + 'px apart'); }
     }
@@ -320,8 +329,12 @@ const lintScan = (phone, coarse, ignore) => `(() => { ${visible}
     if (wrap) { ({ edge, fill } = strength(wrap)); by = ' (drawn by ' + tag(wrap) + ')'; }
     if (Math.max(edge, fill) < 3) say('fail', 'field-edge', e, 'edge ' + edge.toFixed(2) + ':1, fill ' + fill.toFixed(2) + ':1 against what is behind it (3:1 needed)' + by);
   }
+  // The size of the text a control shows: its largest visible text run. Its own font size is often an
+  // inherited 16px around a 13-14px label span (a button with a label and a count, a role=button row),
+  // which was listed in two or more projects (a test audit, 27 Nov 2026).
+  const textPx = (e) => { let m = 0; const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT); for (let n = w.nextNode(); n; n = w.nextNode()) { const p = n.parentElement; if (n.nodeValue.trim() && p && seen(p) && !p.closest('svg')) m = Math.max(m, px(getComputedStyle(p).fontSize)); } return m || px(getComputedStyle(e).fontSize); };
   for (const e of document.querySelectorAll('button, [role=button], [role=menuitem]')) {
-    const f = px(getComputedStyle(e).fontSize);
+    const f = textPx(e);
     // 12px is the small control size; a button in a table head follows the head's 11 to 12px.
     if (seen(e) && e.textContent.trim() && !e.closest('svg, th') && (f < 12 || f > 14) && !${coarse}) say('judge', 'control-text', e, f + 'px (13 to 14, 12 for small controls): "' + e.textContent.trim().slice(0, 20) + '"');
   }
@@ -342,6 +355,12 @@ const lintScan = (phone, coarse, ignore) => `(() => { ${visible}
     for (let i = 1; i < kids.length; i++) {
       const a = kids[i - 1], b = kids[i];
       if (b.r.top < a.r.bottom - 1) continue; // side by side, not stacked
+      // A right-aligned or centred column keeps its right edges or centres in line and lets the left
+      // edges follow the text: a footer's right-aligned link columns were listed (27 Nov 2026). A
+      // box nudged by its own left margin is still drift, so the margins must match.
+      const line = (x, y) => Math.abs(x - y) <= 0.75;
+      const sameMargin = line(px(getComputedStyle(a.k).marginLeft), px(getComputedStyle(b.k).marginLeft));
+      if (sameMargin && (line(a.r.right, b.r.right) || line(a.r.left + a.r.width / 2, b.r.left + b.r.width / 2))) continue;
       const d = Math.abs(a.r.left - b.r.left);
       if (d > 0.75 && d < 8) { say('judge', 'near-tangent', b.k, 'starts ' + Math.round(d * 10) / 10 + 'px off ' + tag(a.k) + ' above it'); break; }
     }
@@ -519,6 +538,7 @@ export async function open(page, cfg, view, [w, h], touch = false, media = {}) {
   await page.S('Page.navigate', { url: 'about:blank' });
   await page.S('Page.navigate', { url: view.url || cfg.base + (view.path || '/') });
   if (view.ready) await waitForReady(page, cfg, view, w);
+  await waitForStyled(page);
   await page.wait(cfg.wait);
   for (const s of view.steps || []) await runStep(page, view, s);
 }
@@ -528,6 +548,19 @@ async function emulate(page, [w, h], touch, media) {
   await page.S('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: touch });
   await page.S('Emulation.setTouchEmulationEnabled', { enabled: touch });
   await page.S('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: media.dark ? 'dark' : 'light' }, { name: 'prefers-reduced-motion', value: media.reduced ? 'reduce' : 'no-preference' }] });
+}
+
+// A prerendered page holds its ready element in the first HTML, before its stylesheets and fonts
+// arrive: under load a check measured a page unstyled (buttons at their bare 21px text height,
+// colours a page never shows) and failed it once in four runs (a canvas app audit, 27 Nov 2026).
+// So the load and the fonts are waited for too, up to 10 s; a page that never settles is measured
+// as it is then.
+export const STYLED = "document.readyState === 'complete' && (!document.fonts || document.fonts.status === 'loaded')";
+async function waitForStyled(page) {
+  for (let k = 0; k < 100; k++) {
+    if (await page.js(STYLED).catch(() => false)) return;
+    await page.wait(100);
+  }
 }
 
 /** Waits up to 10 s for the view's ready element; throws when it never shows. */
@@ -673,6 +706,12 @@ const VIEW_CHECKS = [
   [shots, (view, cfg) => cfg.shots],
 ];
 
+/** The view's checks from VIEW_CHECKS, in order; none for a probe-only view. */
+async function viewChecks(c, view) {
+  if (view.probeOnly) return;
+  for (const [check, wanted] of VIEW_CHECKS) if (wanted(view, c.cfg)) await check(c, view);
+}
+
 async function run(page, cfg) {
   const problems = [];
   const judge = [];
@@ -681,7 +720,7 @@ async function run(page, cfg) {
   const list = async (expr) => JSON.parse(await page.js(expr));
   const c = { page, cfg, list, expect, judge };
   for (const view of cfg.views) {
-    if (!view.probeOnly) for (const [check, wanted] of VIEW_CHECKS) if (wanted(view, cfg)) await check(c, view);
+    await viewChecks(c, view);
     if (cfg.probe && view.probe !== false) await checkProbe(c, view);
   }
   return { problems, judge, checks };
@@ -740,6 +779,12 @@ const selfPage = (ok) => {
   .ico { display: flex; align-items: center; height: 20px; }
   .who { display: flex; align-items: center; gap: 8px; }
   .face { width: 32px; height: 32px; border-radius: 50%; background: #999; flex: none; }
+  .ralign { display: flex; flex-direction: column; align-items: flex-end; }
+  .ralign > span { display: block; height: 20px; text-align: right; }
+  .facts { margin: 0; }
+  .facts > div { padding: 12px 0; margin: 0; }
+  .facts dt, .facts dd { margin: 0; }
+  .facts dd { margin-top: 4px; }
   ${v('p { text-wrap: pretty; }')}
   @keyframes show { to { opacity: 1; } }
   @media (prefers-reduced-motion: reduce) { .reveal { animation: none; } }
@@ -760,6 +805,11 @@ const selfPage = (ok) => {
   <div class="head"><span class="ico"><svg width="14" height="14" aria-hidden="true"><rect width="14" height="14"/></svg></span><b>Edited</b><span class="title">themes/plain/panels/side-menu-entries.css and two more</span><span>by Ana</span><span>0 s</span></div>
   <div class="head"><span class="ico"><svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="7"/></svg></span><span class="title">A long step title that wraps over three lines in this narrow card</span></div>
   <div class="who"><span class="face"></span><div><div>Ana Lopes</div><div>Last seen this week</div></div></div>
+  <div class="ralign"><span style="width: 100px">Terms</span><span style="width: 104px">Privacy</span></div>
+  <dl class="facts"><div><dt>Candles</dt><dd>1,440</dd></div><div><dt>Layers</dt><dd>20</dd></div></dl>
+  <p style="margin: 0; font-size: 12px; color: #595959">No open chats yet</p>
+  <footer><p style="margin: 0; font-size: 12px">© 2026 Example</p></footer>
+  <button class="btn" style="font-size: 16px"><span style="font-size: 14px">Chats</span> <span style="font-size: 12px">3</span></button>
 </div>
 <p class="reveal">${'This paragraph is revealed by an animation and must stay readable without it. '.repeat(6)}</p>`);
 };

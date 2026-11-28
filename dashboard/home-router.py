@@ -219,6 +219,124 @@ def control_lock(blocking=True):
         yield
 
 
+class LoopState:
+    """What the router loop knows between events: foreground app, power state, pending redirect."""
+    def __init__(self):
+        self.current, self.power, self.due, self.last_launch, self.heartbeat = '', '', None, -100, 0
+        self.redirects, self.last_error = 0, ''
+
+
+def wait_until_ready():
+    ready_deadline = time.monotonic() + 30
+    while True:
+        try:
+            check_tv()
+            check_app()
+            return
+        except Exception as error:
+            if str(error).startswith('Unreviewed TV/firmware') or time.monotonic() >= ready_deadline:
+                raise
+            print('Waiting for startup services:', str(error), flush=True)
+            time.sleep(2)
+
+
+def take_snapshot(loop):
+    # Initial subscription snapshots are not guaranteed on every firmware.
+    try:
+        loop.current = foreground()
+        loop.power = request('com.webos.service.tvpower', 'power/getPowerState', {})['state'].lower()
+    except Exception as error:
+        loop.last_error = str(error)
+        print('Initial snapshot unavailable; waiting for subscriptions:', loop.last_error, flush=True)
+
+
+def connect_streams(loop, streams):
+    now = time.monotonic()
+    for stream in streams:
+        if stream.proc is None and now >= stream.retry_at:
+            try:
+                stream.connect()
+            except OSError as error:
+                loop.last_error = str(error)
+                stream.failed()
+
+
+def on_power(loop, data):
+    state = data.get('state')
+    if isinstance(state, str):
+        loop.power = state.lower()
+        if loop.power != 'active':
+            clear_bypass()
+            loop.due = None
+        elif loop.current == STOCK and loop.due is None:
+            loop.due = time.monotonic() + 0.3
+
+
+def on_foreground(loop, data):
+    if not isinstance(data.get('appId'), str):
+        return
+    loop.current = data['appId']
+    bypass = read_bypass()
+    if loop.current == STOCK and bypass:
+        bypass['active'] = True
+        write(BYPASS, bypass)
+    elif bypass and bypass.get('active') and loop.current != STOCK:
+        clear_bypass()
+    loop.due = time.monotonic() + 0.3 if should_redirect(loop.current, loop.power, bool(read_bypass()), ENABLED.is_file()) else None
+
+
+def read_stream(loop, stream):
+    try:
+        for data in stream.read():
+            if stream.name == 'power':
+                on_power(loop, data)
+            else:
+                on_foreground(loop, data)
+    except (OSError, ValueError, RuntimeError) as error:
+        loop.last_error = str(error)
+        print(loop.last_error, flush=True)
+        stream.failed()
+        if stream.name == 'foreground':
+            loop.current, loop.due = '', None
+
+
+def poll_streams(loop, streams):
+    active = {stream.proc.stdout: stream for stream in streams if stream.proc is not None}
+    ready, _, _ = select.select(list(active), [], [], 0.2) if active else ([], [], [])
+    if not active:
+        time.sleep(0.2)
+    for pipe in ready:
+        read_stream(loop, active[pipe])
+
+
+def redirect_when_due(loop, now):
+    if loop.due is None or now < loop.due:
+        return
+    loop.due = None
+    try:
+        with control_lock(blocking=False):
+            # Recheck at the last moment: a CEC switch wins over a queued Home event.
+            actual = foreground()
+            if should_redirect(actual, loop.power, bool(read_bypass()), ENABLED.is_file()) and now-loop.last_launch >= 2:
+                request('com.webos.applicationManager', 'launch', {'id': APP})
+                loop.last_launch = now
+                loop.redirects += 1
+                print('Redirected LG Home to HDMI Home.', flush=True)
+    except BlockingIOError:
+        loop.due = time.monotonic() + 0.3 if ENABLED.is_file() else None
+    except Exception as error:
+        loop.last_error = str(error)
+        print('Redirect skipped:', loop.last_error, flush=True)
+
+
+def write_heartbeat(loop, streams, now):
+    if now >= loop.heartbeat:
+        write(STATUS, {'pid': os.getpid(), 'time': time.time(), 'foreground': loop.current,
+                       'power': loop.power, 'redirects': loop.redirects, 'lastError': loop.last_error,
+                       'subscriptions': {stream.name: stream.proc is not None for stream in streams}})
+        loop.heartbeat = now + 10
+
+
 def run():
     global RUNNING
     with (ROOT / 'daemon.lock').open('a') as lock:
@@ -227,17 +345,7 @@ def run():
         except BlockingIOError:
             print('Router is already running.', flush=True)
             return
-        ready_deadline = time.monotonic() + 30
-        while True:
-            try:
-                check_tv()
-                check_app()
-                break
-            except Exception as error:
-                if str(error).startswith('Unreviewed TV/firmware') or time.monotonic() >= ready_deadline:
-                    raise
-                print('Waiting for startup services:', str(error), flush=True)
-                time.sleep(2)
+        wait_until_ready()
         def halt(_sig, _frame):
             global RUNNING
             RUNNING = False
@@ -245,81 +353,17 @@ def run():
         signal.signal(signal.SIGINT, halt)
         streams = [Subscription('foreground', 'luna://com.webos.applicationManager/getForegroundAppInfo'),
                    Subscription('power', 'luna://com.webos.service.tvpower/power/getPowerState')]
-        current, power, due, last_launch, heartbeat = '', '', None, -100, 0
-        redirects, last_error = 0, ''
+        loop = LoopState()
         clear_bypass()
         print('Home router started; HDMI startup/wake stays on the source.', flush=True)
-        # Initial subscription snapshots are not guaranteed on every firmware.
-        try:
-            current = foreground()
-            power = request('com.webos.service.tvpower', 'power/getPowerState', {})['state'].lower()
-        except Exception as error:
-            last_error = str(error)
-            print('Initial snapshot unavailable; waiting for subscriptions:', last_error, flush=True)
+        take_snapshot(loop)
         try:
             while RUNNING and ENABLED.is_file():
+                connect_streams(loop, streams)
+                poll_streams(loop, streams)
                 now = time.monotonic()
-                for stream in streams:
-                    if stream.proc is None and now >= stream.retry_at:
-                        try:
-                            stream.connect()
-                        except OSError as error:
-                            last_error = str(error)
-                            stream.failed()
-                active = {stream.proc.stdout: stream for stream in streams if stream.proc is not None}
-                ready, _, _ = select.select(list(active), [], [], 0.2) if active else ([], [], [])
-                if not active:
-                    time.sleep(0.2)
-                for pipe in ready:
-                    stream = active[pipe]
-                    try:
-                        for data in stream.read():
-                            if stream.name == 'power':
-                                state = data.get('state')
-                                if isinstance(state, str):
-                                    power = state.lower()
-                                    if power != 'active':
-                                        clear_bypass()
-                                        due = None
-                                    elif current == STOCK and due is None:
-                                        due = time.monotonic() + 0.3
-                            elif isinstance(data.get('appId'), str):
-                                current = data['appId']
-                                bypass = read_bypass()
-                                if current == STOCK and bypass:
-                                    bypass['active'] = True
-                                    write(BYPASS, bypass)
-                                elif bypass and bypass.get('active') and current != STOCK:
-                                    clear_bypass()
-                                due = time.monotonic() + 0.3 if should_redirect(current, power, bool(read_bypass()), ENABLED.is_file()) else None
-                    except (OSError, ValueError, RuntimeError) as error:
-                        last_error = str(error)
-                        print(last_error, flush=True)
-                        stream.failed()
-                        if stream.name == 'foreground':
-                            current, due = '', None
-                now = time.monotonic()
-                if due is not None and now >= due:
-                    due = None
-                    try:
-                        with control_lock(blocking=False):
-                            # Recheck at the last moment: a CEC switch wins over a queued Home event.
-                            actual = foreground()
-                            if should_redirect(actual, power, bool(read_bypass()), ENABLED.is_file()) and now-last_launch >= 2:
-                                request('com.webos.applicationManager', 'launch', {'id': APP})
-                                last_launch = now
-                                redirects += 1
-                                print('Redirected LG Home to HDMI Home.', flush=True)
-                    except BlockingIOError:
-                        due = time.monotonic() + 0.3 if ENABLED.is_file() else None
-                    except Exception as error:
-                        last_error = str(error)
-                        print('Redirect skipped:', last_error, flush=True)
-                if now >= heartbeat:
-                    write(STATUS, {'pid': os.getpid(), 'time': time.time(), 'foreground': current,
-                                   'power': power, 'redirects': redirects, 'lastError': last_error,
-                                   'subscriptions': {stream.name: stream.proc is not None for stream in streams}})
-                    heartbeat = now + 10
+                redirect_when_due(loop, now)
+                write_heartbeat(loop, streams, now)
         finally:
             for stream in streams:
                 stop_child(stream.proc)
