@@ -18,7 +18,9 @@ device.local.json
 __pycache__/
 .pytest_cache/
 .repowise/
-.claude/
+.claude/settings.local.json
+.claude/CLAUDE.md
+.claude/worktrees/
 
 # Agent lessons: machine-local (C:\Files\Apps\__CommonShared\agent)
 tasks/lessons.md
